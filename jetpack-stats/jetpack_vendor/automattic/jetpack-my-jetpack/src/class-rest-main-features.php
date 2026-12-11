@@ -27,6 +27,11 @@ class REST_Main_Features {
 	const ROUTE_NAMESPACE = 'wpcom/v2';
 
 	/**
+	 * User meta that keeps the Features tab banner hidden for the user who dismissed it.
+	 */
+	const BANNER_DISMISSED_META = 'jetpack_my_jetpack_features_banner_dismissed';
+
+	/**
 	 * Register the route.
 	 *
 	 * @return void
@@ -41,6 +46,19 @@ class REST_Main_Features {
 				'permission_callback' => __CLASS__ . '::permissions_callback',
 			)
 		);
+
+		if ( ! Initializer::is_offline_features_enabled() ) {
+			register_rest_route(
+				self::ROUTE_NAMESPACE,
+				'my-jetpack/site/features/banner/dismiss',
+				array(
+					'methods'             => WP_REST_Server::CREATABLE,
+					'callback'            => __CLASS__ . '::dismiss_banner',
+					// Anyone who can see My Jetpack sees the banner, so anyone who can see it may dismiss it.
+					'permission_callback' => array( Initializer::class, 'permissions_callback' ),
+				)
+			);
+		}
 
 		register_rest_route(
 			self::ROUTE_NAMESPACE,
@@ -71,7 +89,7 @@ class REST_Main_Features {
 			array(
 				'methods'             => WP_REST_Server::CREATABLE,
 				'callback'            => __CLASS__ . '::switch_many',
-				'permission_callback' => __CLASS__ . '::permissions_callback',
+				'permission_callback' => __CLASS__ . '::bulk_permissions_callback',
 				'args'                => array(
 					'active'  => array(
 						'type'     => 'boolean',
@@ -105,6 +123,49 @@ class REST_Main_Features {
 	}
 
 	/**
+	 * Whoever may switch plugins, or modules while Jetpack is active, may send a batch; each row is then checked on its own.
+	 *
+	 * Without Jetpack, nothing else lets a module manager who cannot switch plugins switch a module.
+	 *
+	 * @return bool
+	 */
+	public static function bulk_permissions_callback() {
+		return self::permissions_callback() || ( self::is_jetpack_active() && current_user_can( 'jetpack_manage_modules' ) );
+	}
+
+	/**
+	 * Whether the Jetpack plugin is active here, network activation included.
+	 *
+	 * @return bool
+	 */
+	private static function is_jetpack_active() {
+		return Main_Features::PLUGIN_ACTIVE === Main_Features::get_plugin_status( Product::JETPACK_PLUGIN_SLUG );
+	}
+
+	/**
+	 * Whether the current user has dismissed the Features tab banner.
+	 *
+	 * @return bool
+	 */
+	public static function is_banner_dismissed() {
+		return (bool) get_user_meta( get_current_user_id(), self::BANNER_DISMISSED_META, true );
+	}
+
+	/**
+	 * Hide the Features tab banner for the current user, for good.
+	 *
+	 * @return \WP_REST_Response|WP_Error
+	 */
+	public static function dismiss_banner() {
+		// Checked first: update_user_meta() also returns false when the value is unchanged.
+		if ( ! self::is_banner_dismissed() && ! update_user_meta( get_current_user_id(), self::BANNER_DISMISSED_META, 1 ) ) {
+			return new WP_Error( 'banner_not_dismissed', __( 'The banner could not be dismissed.', 'jetpack-my-jetpack' ), array( 'status' => 500 ) );
+		}
+
+		return rest_ensure_response( true );
+	}
+
+	/**
 	 * The Features tab's state, read fresh from the site.
 	 *
 	 * The page is rendered with a copy of this, but that copy ages: it is a snapshot from
@@ -113,7 +174,7 @@ class REST_Main_Features {
 	 * @return \WP_REST_Response
 	 */
 	public static function get_state() {
-		return rest_ensure_response( Main_Features::get_state() );
+		return rest_ensure_response( Main_Features::get_state( Initializer::is_offline_features_enabled() ) );
 	}
 
 	/**
@@ -131,11 +192,16 @@ class REST_Main_Features {
 			return $refused;
 		}
 
-		if ( 'install' === $action && ! current_user_can( 'install_plugins' ) ) {
-			return new WP_Error( 'not_allowed', __( 'You are not allowed to install plugins on this site.', 'jetpack-my-jetpack' ), array( 'status' => 403 ) );
+		$refused = 'install' === $action ? self::refuse_install() : null;
+		if ( $refused ) {
+			return $refused;
 		}
 
 		$result = self::run( $slug, $action );
+
+		if ( is_wp_error( $result ) && 'install' === $action ) {
+			$result = self::explain_install_error( $result );
+		}
 
 		if ( is_wp_error( $result ) ) {
 			$data = $result->get_error_data();
@@ -147,7 +213,7 @@ class REST_Main_Features {
 			return $result;
 		}
 
-		return rest_ensure_response( Main_Features::get_state() );
+		return rest_ensure_response( Main_Features::get_state( Initializer::is_offline_features_enabled() ) );
 	}
 
 	/**
@@ -164,15 +230,33 @@ class REST_Main_Features {
 		$action = $active ? 'activate' : 'deactivate';
 		$failed = array();
 
-		// Jetpack carries My Jetpack and is never switched off here, so while it is active no
-		// batch can take this page with it. Without it, any plugin in the batch might be the last
-		// carrier, and checking them one by one lets a batch switch off every carrier in turn.
+		// Without Jetpack, any plugin in the batch may be the last copy of My Jetpack.
 		$plugins_refused = ! $active && Main_Features::PLUGIN_ACTIVE !== Main_Features::get_plugin_status( Product::JETPACK_PLUGIN_SLUG )
 			? new WP_Error( 'not_allowed', __( 'Plugins can only be deactivated together while the Jetpack plugin is active. Deactivate them one at a time instead.', 'jetpack-my-jetpack' ) )
 			: null;
+		// Multisite site administrators, and administrators whose host withholds plugin changes, may switch modules but not plugins.
+		if ( ! self::permissions_callback() ) {
+			$plugins_refused = new WP_Error( 'not_allowed', __( 'Your account can’t activate or deactivate plugins on this site.', 'jetpack-my-jetpack' ) );
+		}
 
-		foreach ( array_unique( (array) $request->get_param( 'plugins' ) ) as $slug ) {
-			$result = $plugins_refused ? $plugins_refused : self::refuse_deactivation( $slug, $action );
+		$plugins          = array_unique( (array) $request->get_param( 'plugins' ) );
+		$excluded_folders = array();
+		// Jetpack stays active, but older copies cannot serve offline Features.
+		// Offline, the hosting-plugin check must exclude every plugin the batch would deactivate.
+		if ( ! $active && Initializer::is_offline_features_enabled() ) {
+			foreach ( $plugins as $slug ) {
+				if ( Product::JETPACK_PLUGIN_SLUG === $slug ) {
+					continue;
+				}
+				$file = Main_Features::get_plugin_file( $slug, Main_Features::get_product_class_for_plugin( $slug ) );
+				if ( $file ) {
+					$excluded_folders[] = dirname( $file );
+				}
+			}
+		}
+
+		foreach ( $plugins as $slug ) {
+			$result = $plugins_refused ? $plugins_refused : self::refuse_deactivation( $slug, $action, $excluded_folders );
 			$result = $result ? $result : self::run( $slug, $action );
 
 			if ( is_wp_error( $result ) ) {
@@ -187,9 +271,23 @@ class REST_Main_Features {
 		$modules_refused = current_user_can( 'jetpack_manage_modules' )
 			? null
 			: new WP_Error( 'not_allowed', __( 'You are not allowed to manage Jetpack modules on this site.', 'jetpack-my-jetpack' ) );
+		$modules         = array_unique( (array) $request->get_param( 'modules' ) );
+		// The Protect page goes first, so the modules after it see whether it turned off.
+		if ( ! $active && in_array( Products\Protect::DASHBOARD_MODULE_NAME, $modules, true ) ) {
+			$modules = array_merge( array( Products\Protect::DASHBOARD_MODULE_NAME ), array_diff( $modules, array( Products\Protect::DASHBOARD_MODULE_NAME ) ) );
+		}
+		$protect_modules = Products\Protect::get_protect_page_module_urls();
+		$protect_refused = $protect_modules ? self::managed_in_protect_error() : null;
 
-		foreach ( array_unique( (array) $request->get_param( 'modules' ) ) as $slug ) {
-			$result = $modules_refused ? $modules_refused : self::switch_module( $slug, $active );
+		foreach ( $modules as $slug ) {
+			$result = $modules_refused;
+			if ( ! $result && isset( $protect_modules[ $slug ] ) ) {
+				$result = $protect_refused;
+			}
+			$result = $result ? $result : self::switch_module( $slug, $active );
+			if ( ! $active && Products\Protect::DASHBOARD_MODULE_NAME === $slug && true === $result && ! ( new Modules() )->is_active( $slug ) ) {
+				$protect_modules = array();
+			}
 
 			if ( is_wp_error( $result ) ) {
 				$failed[] = array(
@@ -202,20 +300,35 @@ class REST_Main_Features {
 
 		return rest_ensure_response(
 			array(
-				'state'  => Main_Features::get_state(),
+				'state'  => Main_Features::get_state( Initializer::is_offline_features_enabled() ),
 				'failed' => $failed,
 			)
 		);
 	}
 
 	/**
+	 * The refusal for a module the Protect page manages while that page is on.
+	 *
+	 * @return WP_Error
+	 */
+	public static function managed_in_protect_error() {
+		return new WP_Error( 'managed_in_protect', __( 'Managed in Protect. Change these settings on the Protect page.', 'jetpack-my-jetpack' ) );
+	}
+
+	/**
 	 * Switch one Jetpack module, with the checks Jetpack's own module route makes.
+	 *
+	 * Callers refuse a module the Protect page manages: see managed_in_protect_error().
 	 *
 	 * @param string $slug   Module slug.
 	 * @param bool   $active Whether to switch it on.
 	 * @return true|WP_Error
 	 */
-	private static function switch_module( $slug, $active ) {
+	public static function switch_module( $slug, $active ) {
+		if ( ! current_user_can( 'jetpack_manage_modules' ) ) {
+			return new WP_Error( 'not_allowed', __( 'You are not allowed to manage Jetpack modules on this site.', 'jetpack-my-jetpack' ) );
+		}
+
 		$modules = new Modules();
 
 		// Not is_module(): with no modules on offer, its allow-list is skipped and any slug passes.
@@ -228,9 +341,22 @@ class REST_Main_Features {
 			return true;
 		}
 
+		if ( $active && Initializer::is_offline_features_enabled()
+			&& ! Main_Features::module_works_locally( $slug )
+		) {
+			return new WP_Error( 'switch_failed', __( 'Could not be switched on: unavailable in Offline Mode.', 'jetpack-my-jetpack' ) );
+		}
+
 		// Gotcha: activate() still redirects and exits when a legacy plugin it replaces (such as
 		// stats/stats.php) is active, which ends this request, as it does Jetpack's own route.
 		$switched = $active ? $modules->activate( $slug, false, false ) : $modules->deactivate( $slug );
+
+		// Saved, but a jetpack_active_modules callback can still hold it where it was.
+		if ( ( $switched || ! $active ) && $modules->is_active( $slug ) !== $active ) {
+			return $active
+				? new WP_Error( 'module_forced', __( 'Stays off: disabled by your host or site administrator.', 'jetpack-my-jetpack' ) )
+				: new WP_Error( 'module_forced', __( 'Stays on: enabled by your host or site administrator.', 'jetpack-my-jetpack' ) );
+		}
 
 		// Read after a feature name, alone or in a list; a retry rarely helps, so none is offered.
 		if ( ! $switched ) {
@@ -243,13 +369,62 @@ class REST_Main_Features {
 	}
 
 	/**
-	 * Refuse to switch off Jetpack, or the plugin serving this page when nothing else carries My Jetpack.
+	 * Refuse an install the current user can't make, saying whether the site or their role is why.
 	 *
-	 * @param string $slug   WordPress.org plugin slug.
-	 * @param string $action One of install, activate or deactivate.
+	 * @return WP_Error|null The refusal, or null when the install may go ahead.
+	 */
+	private static function refuse_install() {
+		switch ( Main_Features::get_install_access() ) {
+			case Main_Features::INSTALLS_DISABLED:
+				return new WP_Error(
+					'install_disabled',
+					__( 'Plugin installs are turned off on this site. Ask your host or site administrator to install it.', 'jetpack-my-jetpack' ),
+					array( 'status' => 403 )
+				);
+
+			case Main_Features::INSTALLS_NOT_PERMITTED:
+				return new WP_Error(
+					'not_allowed',
+					__( 'Your account can’t install plugins on this site. Ask a site administrator to install it.', 'jetpack-my-jetpack' ),
+					array( 'status' => 403 )
+				);
+
+			default:
+				return null;
+		}
+	}
+
+	/**
+	 * Say what to do about an install that failed, where the installer's own message doesn't.
+	 *
+	 * @param WP_Error $error What the installer returned.
+	 * @return WP_Error The same error, reworded when it is a download or filesystem failure.
+	 */
+	private static function explain_install_error( WP_Error $error ) {
+		$code = (string) $error->get_error_code();
+
+		// Plugins_Installer reports a failed download as no_package.
+		if ( in_array( $code, array( 'no_package', 'download_failed' ), true ) ) {
+			$message = __( 'The plugin could not be downloaded from WordPress.org. Check that your site can reach WordPress.org, then try again.', 'jetpack-my-jetpack' );
+		} elseif ( preg_match( '/^(fs_|mkdir_failed|copy_failed)/', $code ) ) {
+			$message = __( 'WordPress could not write to this site’s plugins folder. Install it from the Plugins screen instead, or ask your host for help.', 'jetpack-my-jetpack' );
+		} else {
+			return $error;
+		}
+
+		return new WP_Error( $code, $message, array( 'status' => 400 ) );
+	}
+
+	/**
+	 * Keep Jetpack active, and keep the serving plugin when no remaining copy can serve this page.
+	 *
+	 * @since 6.14.0 Added the $excluded_folders parameter.
+	 * @param string   $slug             WordPress.org plugin slug.
+	 * @param string   $action           One of install, activate or deactivate.
+	 * @param string[] $excluded_folders Other plugin folders being deactivated in the same request.
 	 * @return WP_Error|null The refusal, or null when the action may go ahead.
 	 */
-	private static function refuse_deactivation( $slug, $action ) {
+	private static function refuse_deactivation( $slug, $action, $excluded_folders = array() ) {
 		if ( 'deactivate' !== $action ) {
 			return null;
 		}
@@ -258,7 +433,7 @@ class REST_Main_Features {
 		// refused only when nothing else could take over on the next load.
 		if ( Product::JETPACK_PLUGIN_SLUG === $slug
 			|| ( Main_Features::is_hosting_plugin( $slug )
-				&& Main_Features::is_only_my_jetpack_provider( Main_Features::get_hosting_plugin_slug() ) ) ) {
+				&& Main_Features::is_only_my_jetpack_provider( Main_Features::get_hosting_plugin_slug(), $excluded_folders ) ) ) {
 			return new WP_Error(
 				'not_allowed',
 				__( 'This plugin runs the page you are on, so it cannot be deactivated from here.', 'jetpack-my-jetpack' ),
@@ -270,7 +445,7 @@ class REST_Main_Features {
 	}
 
 	/**
-	 * Carry out the action on the plugin, through the product that owns it where there is one.
+	 * Carry out the action on the plugin and its product.
 	 *
 	 * @param string $slug   WordPress.org plugin slug.
 	 * @param string $action One of install, activate or deactivate.
@@ -289,13 +464,13 @@ class REST_Main_Features {
 				return new WP_Error( 'not_installed', __( 'That plugin is not installed.', 'jetpack-my-jetpack' ) );
 			}
 
-			// The product knows what else it switched on, such as the Jetpack module behind it.
-			if ( $product_class ) {
-				$deactivated = $product_class::deactivate();
-				return is_wp_error( $deactivated ) ? $deactivated : true;
+			$is_hybrid   = $product_class && is_subclass_of( $product_class, Hybrid_Product::class );
+			$module_name = $is_hybrid ? $product_class::get_module_name() : null;
+			deactivate_plugins( $file );
+			if ( $is_hybrid ) {
+				return $product_class::do_product_specific_deactivation( $module_name );
 			}
 
-			deactivate_plugins( $file );
 			return true;
 		}
 
@@ -331,7 +506,11 @@ class REST_Main_Features {
 		// A refusal is not fatal here — the plugin is on either way, so failing the request
 		// would contradict the state it returns and invite a retry of what already happened.
 		if ( $product_class ) {
-			$product_class::do_product_specific_activation( true );
+			if ( is_subclass_of( $product_class, Hybrid_Product::class ) ) {
+				$product_class::do_product_specific_activation( true, Initializer::is_offline_features_enabled() );
+			} else {
+				$product_class::do_product_specific_activation( true );
+			}
 		}
 
 		return true;
