@@ -4,7 +4,7 @@
 
 namespace Composer\Autoload;
 
-class ComposerStaticInit29f459d83ca5f0666183989c5a327600_jetpack_statsⓥ2_0_0
+class ComposerStaticInit29f459d83ca5f0666183989c5a327600_jetpack_statsⓥ2_1_0
 {
     public static $files = array (
         '3773ef3f09c37da5478d578e32b03a4b' => __DIR__ . '/../..' . '/jetpack_vendor/automattic/jetpack-assets/actions.php',
@@ -212,6 +212,7 @@ class ComposerStaticInit29f459d83ca5f0666183989c5a327600_jetpack_statsⓥ2_0_0
         'Automattic\\Jetpack\\PremiumAnalytics\\Promo_Registry' => __DIR__ . '/../..' . '/jetpack_vendor/automattic/jetpack-premium-analytics/src/class-promo-registry.php',
         'Automattic\\Jetpack\\PremiumAnalytics\\REST\\Api_Proxy_Controller' => __DIR__ . '/../..' . '/jetpack_vendor/automattic/jetpack-premium-analytics/src/REST/class-api-proxy-controller.php',
         'Automattic\\Jetpack\\PremiumAnalytics\\REST\\Notices_Controller' => __DIR__ . '/../..' . '/jetpack_vendor/automattic/jetpack-premium-analytics/src/REST/class-notices-controller.php',
+        'Automattic\\Jetpack\\PremiumAnalytics\\Report_Data_Policy' => __DIR__ . '/../..' . '/jetpack_vendor/automattic/jetpack-premium-analytics/src/class-report-data-policy.php',
         'Automattic\\Jetpack\\PremiumAnalytics\\Report_Page' => __DIR__ . '/../..' . '/jetpack_vendor/automattic/jetpack-premium-analytics/src/class-report-page.php',
         'Automattic\\Jetpack\\PremiumAnalytics\\Reports\\Export\\Abstract_Csv_Report_Controller' => __DIR__ . '/../..' . '/jetpack_vendor/automattic/jetpack-premium-analytics/src/Reports/Export/class-abstract-csv-report-controller.php',
         'Automattic\\Jetpack\\PremiumAnalytics\\Reports\\Export\\Csv_Export_Controller' => __DIR__ . '/../..' . '/jetpack_vendor/automattic/jetpack-premium-analytics/src/Reports/Export/class-csv-export-controller.php',
@@ -387,6 +388,7 @@ class ComposerStaticInit29f459d83ca5f0666183989c5a327600_jetpack_statsⓥ2_0_0
         'Automattic\\Jetpack\\WooCommerceStats\\Report_Execution\\Report_Handler' => __DIR__ . '/../..' . '/jetpack_vendor/automattic/jetpack-woocommerce-stats/src/report-execution/interface-report-handler.php',
         'Automattic\\Jetpack\\WooCommerceStats\\Report_Execution\\Report_Provider' => __DIR__ . '/../..' . '/jetpack_vendor/automattic/jetpack-woocommerce-stats/src/report-execution/interface-report-provider.php',
         'Automattic\\Jetpack\\WooCommerceStats\\Report_Execution\\Report_Readiness' => __DIR__ . '/../..' . '/jetpack_vendor/automattic/jetpack-woocommerce-stats/src/report-execution/interface-report-readiness.php',
+        'Automattic\\Jetpack\\WooCommerceStats\\Report_Execution\\Report_Refusal' => __DIR__ . '/../..' . '/jetpack_vendor/automattic/jetpack-woocommerce-stats/src/report-execution/class-report-refusal.php',
         'Automattic\\Jetpack\\WooCommerceStats\\Report_Execution\\Report_Registry' => __DIR__ . '/../..' . '/jetpack_vendor/automattic/jetpack-woocommerce-stats/src/report-execution/class-report-registry.php',
         'Automattic\\Jetpack\\WooCommerceStats\\Report_Execution\\Report_Request' => __DIR__ . '/../..' . '/jetpack_vendor/automattic/jetpack-woocommerce-stats/src/report-execution/class-report-request.php',
         'Automattic\\Jetpack\\WooCommerceStats\\Report_Execution\\Report_Support' => __DIR__ . '/../..' . '/jetpack_vendor/automattic/jetpack-woocommerce-stats/src/report-execution/interface-report-support.php',
@@ -420,9 +422,9 @@ class ComposerStaticInit29f459d83ca5f0666183989c5a327600_jetpack_statsⓥ2_0_0
     public static function getInitializer(ClassLoader $loader)
     {
         return \Closure::bind(function () use ($loader) {
-            $loader->prefixLengthsPsr4 = ComposerStaticInit29f459d83ca5f0666183989c5a327600_jetpack_statsⓥ2_0_0::$prefixLengthsPsr4;
-            $loader->prefixDirsPsr4 = ComposerStaticInit29f459d83ca5f0666183989c5a327600_jetpack_statsⓥ2_0_0::$prefixDirsPsr4;
-            $loader->classMap = ComposerStaticInit29f459d83ca5f0666183989c5a327600_jetpack_statsⓥ2_0_0::$classMap;
+            $loader->prefixLengthsPsr4 = ComposerStaticInit29f459d83ca5f0666183989c5a327600_jetpack_statsⓥ2_1_0::$prefixLengthsPsr4;
+            $loader->prefixDirsPsr4 = ComposerStaticInit29f459d83ca5f0666183989c5a327600_jetpack_statsⓥ2_1_0::$prefixDirsPsr4;
+            $loader->classMap = ComposerStaticInit29f459d83ca5f0666183989c5a327600_jetpack_statsⓥ2_1_0::$classMap;
 
         }, null, ClassLoader::class);
     }
